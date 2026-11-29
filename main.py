@@ -15,7 +15,18 @@ except ImportError:
 
 
 def pick_field(row: dict, candidates: list[str]) -> str:
-    """依候選欄位名稱依序取值，找不到則回傳空字串"""
+    """依候選欄位名稱順序從資料列中取得有效的欄位值。
+
+    會依序比對候選欄位名稱，跳過空字串、純空白或大小寫不拘的 "nan" 值，
+    並回傳第一個符合條件且去除前後空白的字串。
+
+    Args:
+        row (dict): 代表單筆 CSV 資料列的字典，鍵為欄位名稱，值為對應的欄位內容。
+        candidates (list[str]): 欲搜尋的候選欄位名稱清單，依優先順序排列。
+
+    Returns:
+        str: 第一個找到的有效欄位值（已去除前後空白）；若所有候選欄位皆無有效值，則回傳空字串 ""。
+    """
     for key in candidates:
         val = row.get(key, "")
         if val and val.strip().lower() != "nan":
@@ -24,11 +35,23 @@ def pick_field(row: dict, candidates: list[str]) -> str:
 
 
 class VocabTrainerApp:
-    def __init__(self, root, folder_name="test3"):
+    """單字隨機抽考系統的桌面應用程式類別（基於 Tkinter）。"""
+
+    def __init__(self, root: tk.Tk, folder_name: str = "test3"):
+        """初始化單字抽考應用程式、載入單字庫並建構圖形化介面。
+
+        設定主視窗屬性與內部狀態變數後，自動讀取指定資料夾內的 CSV 單字檔並建立 UI。
+        若成功載入單字資料則立即開啟第一輪抽考；若無資料則彈出警告視窗提醒使用者。
+
+        Args:
+            root (tk.Tk): Tkinter 的主視窗根元件實例。
+            folder_name (str, optional): 存放單字 CSV 檔案的子資料夾名稱（相對於本程式所在目錄）。
+                預設為 "test3"。
+        """
         self.root = root
         self.folder_name = folder_name
         self.root.title(f"單字隨機抽考系統 - [{self.folder_name}]")
-        self.root.geometry("680x500")
+        self.root.geometry("800x600")
         self.root.configure(bg="#F5F7FA")
 
         # 狀態變數
@@ -51,7 +74,17 @@ class VocabTrainerApp:
             )
 
     def load_csv_from_folder(self):
-        """讀取指定子資料夾（預設 test3）下的所有 CSV 檔案"""
+        """掃描並讀取指定子資料夾下的所有 CSV 檔案，將單字資料標準化後存入題庫。
+
+        自動定位程式所在目錄下的 `self.folder_name` 資料夾，依序嘗試 `utf-8-sig`、
+        `utf-8` 與 `big5` 編碼解析所有 `.csv` 檔案。每筆有效資料會透過 `pick_field`
+        對應多組常見中英文欄位名稱，正規化為統一格式後加入 `self.all_words`。
+        若目標資料夾不存在或讀取單一檔案失敗，將略過而不中斷程式。
+
+        Side Effects:
+            - 修改 `self.all_words`：將解析成功的標準化單字字典（包含 word、pos、
+              phonetic、meaning、example、focus 與 _source 鍵值）附加至清單中。
+        """
         base_dir = os.path.dirname(os.path.abspath(__file__))
         target_dir = os.path.join(base_dir, self.folder_name)
 
@@ -90,7 +123,18 @@ class VocabTrainerApp:
                     continue
 
     def setup_ui(self):
-        """建立介面"""
+        """建立應用程式的圖形化使用者介面（GUI）元件與鍵盤快捷鍵綁定。
+
+        介面由上至下分為三個主要區塊：
+        1. 頂部狀態列：顯示目前輪次 (`lbl_round`) 與本輪作答進度 (`lbl_progress`)。
+        2. 中央單字卡片區：顯示資料來源、英文單字、音標與詞性、中文解釋，以及唯讀的例句/考點文字框 (`txt_notes`)。
+        3. 底部操作按鈕列：提供「發音 (S)」、「查看答案 (Space)」與「下一個單字 (Enter)」按鈕。
+           若環境未安裝 `pyttsx3`，發音按鈕將自動設為停用狀態。
+
+        Side Effects:
+            - 在 `self.root` 上建立並配置所有 Tkinter UI 元件屬性。
+            - 綁定 `<space>`、`<Return>`、`"s"` 與 `"S"` 鍵盤事件至對應的操作方法。
+        """
         top_frame = tk.Frame(self.root, bg="#2C3E50", height=45)
         top_frame.pack(fill=tk.X)
         top_frame.pack_propagate(False)
@@ -171,13 +215,31 @@ class VocabTrainerApp:
         self.root.bind("S", lambda e: self.speak_word())
 
     def start_new_round(self):
-        """洗牌並開啟新的一輪（一輪內不重複）"""
+        """複製完整單字庫並隨機洗牌，開啟新一輪不重複的抽考。
+
+        Side Effects:
+            - 重設 `self.current_pool` 為 `self.all_words` 的隨機排列複本。
+            - 呼叫 `self.next_word(is_new_round=True)` 抽取並顯示該輪的第一個單字。
+        """
         self.current_pool = self.all_words.copy()
         random.shuffle(self.current_pool)
         self.next_word(is_new_round=True)
 
-    def next_word(self, is_new_round=False):
-        """切換至下一個單字"""
+    def next_word(self, is_new_round: bool = False):
+        """從當前題庫池抽取下一個單字並重置卡片顯示狀態。
+
+        若題庫為空則直接返回；若當前輪次的單字池 (`self.current_pool`) 已抽完，
+        則遞增輪次計數、彈出完成提示視窗，並自動呼叫 `start_new_round()` 進入下一輪。
+        抽取新單字後會隱藏中文解釋與筆記內容，等待使用者作答。
+
+        Args:
+            is_new_round (bool, optional): 標記是否為新輪次的首次抽題。預設為 False。
+
+        Side Effects:
+            - 從 `self.current_pool` 彈出一筆單字指派給 `self.current_word`。
+            - 重設 `self.answer_shown` 為 False。
+            - 更新介面上的輪次、進度百分比、檔案來源與題目單字，並清空答案與筆記區。
+        """
         if not self.all_words:
             return
 
@@ -208,7 +270,17 @@ class VocabTrainerApp:
         self.txt_notes.config(state=tk.DISABLED)
 
     def show_answer(self):
-        """顯示音標、詞性、中文解釋與補充資訊，並自動朗讀"""
+        """顯示當前單字的完整解答資訊，並觸發語音朗讀。
+
+        若目前無抽考單字或答案已經顯示 (`self.answer_shown` 為 True)，則不重複執行。
+        顯示內容包含音標、詞性、中文解釋，以及例句與實戰考點解析（若有資料），
+        最後自動呼叫 `speak_word()` 朗讀該單字。
+
+        Side Effects:
+            - 將 `self.answer_shown` 設為 True。
+            - 更新 `lbl_phonetic_pos`、`lbl_meaning` 與 `txt_notes` 的介面顯示內容。
+            - 呼叫 `self.speak_word()` 播放單字發音。
+        """
         if not self.current_word or self.answer_shown:
             return
 
@@ -238,7 +310,15 @@ class VocabTrainerApp:
         self.speak_word()
 
     def speak_word(self):
-        """使用背景執行緒進行 TTS 語音朗讀"""
+        """透過背景守護執行緒（Daemon Thread）使用離線 TTS 引擎朗讀當前單字。
+
+        檢查環境是否支援語音合成 (`HAS_TTS`) 且目前存在有效單字後，
+        啟動獨立的背景執行緒初始化 `pyttsx3` 引擎（語速設為 145）進行朗讀，
+        避免阻塞 Tkinter 主執行緒造成介面凍結。若語音引擎發生例外則靜默處理。
+
+        Side Effects:
+            - 建立並啟動一個背景 `threading.Thread` 執行語音播放任務。
+        """
         if not HAS_TTS or not self.current_word:
             return
 
@@ -247,6 +327,7 @@ class VocabTrainerApp:
             return
 
         def _tts_task():
+            """在背景執行緒中初始化 pyttsx3 引擎並執行單字語音合成。"""
             try:
                 engine = pyttsx3.init()
                 engine.setProperty("rate", 145)
